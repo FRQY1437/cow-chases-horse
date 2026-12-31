@@ -1,0 +1,46 @@
+[gd_scene load_steps=11 format=3 uid="uid://bmainscene001"]
+
+[ext_resource type="Script" path="res://scripts/game.gd" id="1_game"]
+[ext_resource type="PackedScene" uid="uid://bworldscene01" path="res://scenes/world.tscn" id="2_world"]
+[ext_resource type="Script" path="res://scripts/sky_backdrop.gd" id="3_sky"]
+[ext_resource type="Script" path="res://scripts/parallax_scenery.gd" id="4_scenery"]
+[ext_resource type="Script" path="res://scripts/scrolling_ground.gd" id="5_ground"]
+[ext_resource type="Script" path="res://scripts/fx_layer.gd" id="6_fx"]
+[ext_resource type="Script" path="res://scripts/hud.gd" id="7_hud"]
+[ext_resource type="Script" path="res://scripts/title_screen.gd" id="8_title"]
+[ext_resource type="Script" path="res://scripts/pause_panel.gd" id="9_pause"]
+[ext_resource type="Script" path="res://scripts/game_over.gd" id="10_over"]
+
+[node name="Main" type="Node2D"]
+script = ExtResource("1_game")
+
+[node name="Sky" type="Node2D" parent="."]
+script = ExtResource("3_sky")
+
+[node name="Scenery" type="Node2D" parent="."]
+script = ExtResource("4_scenery")
+
+[node name="Ground" type="Node2D" parent="."]
+script = ExtResource("5_ground")
+
+[node name="World" parent="." instance=ExtResource("2_world")]
+
+[node name="Fx" type="Node2D" parent="."]
+script = ExtResource("6_fx")
+
+[node name="HUD" type="CanvasLayer" parent="."]
+visible = false
+script = ExtResource("7_hud")
+
+[node name="Title" type="CanvasLayer" parent="."]
+visible = true
+script = ExtResource("8_title")
+
+[node name="PausePanel" type="CanvasLayer" parent="."]
+visible = false
+script = ExtResource("9_pause")
+
+[node name="GameOver" type="CanvasLayer" parent="."]
+visible = false
+script = ExtResource("10_over")
+

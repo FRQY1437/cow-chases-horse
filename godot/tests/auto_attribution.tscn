@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3 uid="uid://cautoattrib001"]
+
+[ext_resource type="Script" path="res://tests/auto_attribution.gd" id="1_aa"]
+
+[node name="AutoAttribution" type="Node"]
+script = ExtResource("1_aa")

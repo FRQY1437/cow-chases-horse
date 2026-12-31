@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "retention": {
+    "backups": 2,
+    "releases": 2,
+    "previous": 2,
+    "stale_hours": 24
+  },
+  "thresholds": {
+    "project_warn_gib": 4,
+    "project_stop_gib": 8,
+    "artifacts_warn_gib": 1.5,
+    "artifacts_stop_gib": 3,
+    "min_free_gib": 4,
+    "warn_free_gib": 10
+  },
+  "caches": {
+    "min_age_days": 7,
+    "max_bytes_per_run": 268435456
+  },
+  "reports": {
+    "keep": 5
+  },
+  "compression": {
+    "min_bytes": 1048576,
+    "max_bytes_per_run": 536870912
+  }
+}

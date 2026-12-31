@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3 uid="uid://bmodfaildiag01"]
+
+[ext_resource type="Script" path="res://tests/module_fail_diag.gd" id="1"]
+
+[node name="ModuleFailDiag" type="Node"]
+script = ExtResource("1")

@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3 uid="uid://bsolvervsengine01"]
+
+[ext_resource type="Script" path="res://tests/solver_vs_engine.gd" id="1"]
+
+[node name="SolverVsEngine" type="Node"]
+script = ExtResource("1")

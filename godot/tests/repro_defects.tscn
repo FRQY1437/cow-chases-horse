@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3 uid="uid://creprodefects01"]
+
+[ext_resource type="Script" path="res://tests/repro_defects.gd" id="1_repro"]
+
+[node name="ReproDefects" type="Node"]
+script = ExtResource("1_repro")

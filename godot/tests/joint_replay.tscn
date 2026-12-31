@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3 uid="uid://cjointreplay001"]
+
+[ext_resource type="Script" path="res://tests/joint_replay.gd" id="1_joint"]
+
+[node name="JointReplay" type="Node"]
+script = ExtResource("1_joint")

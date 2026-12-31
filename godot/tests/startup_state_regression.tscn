@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3 uid="uid://startupstatecheck01"]
+
+[ext_resource type="Script" path="res://tests/startup_state_regression.gd" id="1_test"]
+
+[node name="StartupStateRegression" type="Node"]
+script = ExtResource("1_test")

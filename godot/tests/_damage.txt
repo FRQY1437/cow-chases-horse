@@ -1,0 +1,18 @@
+--- 17104 ---
+count() == 2 | 			and start_shadow.text == "开始游�? | 			and start_shadow.get_theme_color("font_c
+--- 41319 ---
+ | 			and main.hud.distance_label.text == "200 �?) | 	_check("first 200 m milestone advances on
+--- 42840 ---
+and main.hud.best_distance_label.text == "最高米�? 200 �?) | 	var new_score_record: bool = SaveD
+--- 42847 ---
+n.hud.best_distance_label.text == "最高米�? 200 �?) | 	var new_score_record: bool = SaveData.sub
+--- 43448 ---
+and main.hud.best_distance_label.text == "最高米�? 200 �?) | 	main.gameover.show_result(777, tru
+--- 43455 ---
+n.hud.best_distance_label.text == "最高米�? 200 �?) | 	main.gameover.show_result(777, true, 200,
+--- 43679 ---
+	main.gameover.dist_label.text == "本次距离  200 �? | 			and main.gameover.best_distance_label.te
+--- 43735 ---
+ain.gameover.best_distance_label.text == "最高米�? 200 �?) | 	SaveData.load_data() | 	_check("both
+--- 43742 ---
+eover.best_distance_label.text == "最高米�? 200 �?) | 	SaveData.load_data() | 	_check("both record

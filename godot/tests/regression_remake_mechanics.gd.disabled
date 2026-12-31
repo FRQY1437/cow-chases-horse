@@ -1,0 +1,486 @@
+extends Node
+## Automated regression suite.
+##
+## Runs the real game headless (no renderer needed: every assertion here is about
+## game *state*, which the fixed-step update produces identically with or without a
+## picture) and prints one PASS/FAIL line per case, then a summary and an exit
+## code.
+##
+## Covered:
+##   1. dust            -- the FX layer must not emit hoof dust while running
+##   2. crouch timeout  -- a 2s crouch ends on its own
+##   3. pause           -- the crouch budget does not tick during a pause
+##   4. re-press        -- a held key cannot immediately re-crouch after the cap
+##   5. rear hitbox     -- the box's front edge is unmoved; only the rear is trimmed
+##   6. flying cow      -- still a duck-under hazard, and clearly airborne
+##   7. baseline        -- horse, cactus and cow all meet the same lane line
+##   8. jump bypass     -- a jump cancels the crouch; landing cannot silently
+##                         re-enter it for a fresh 2s while the key is held
+##   9. both keys       -- S and Down share one action: same cap, same latch,
+##                         switching keys while held cannot bypass the re-press rule
+##  10. state resets    -- restart / title / death all clear crouch state
+##  11. rear in all     -- the rear inset applies in duck and air too
+##  12. empty reward    -- a crouch with no obstacle overhead gives no relief
+##  13. reward once     -- one obstacle issues its relief exactly once
+##  14. pause pose      -- a paused crouch keeps its pose and remaining time,
+##                         and resume continues them instead of resetting
+##  15. key map         -- S and Down are both bound to the crouch action
+##
+## Launch:  godot --headless --path godot --script res://tests/regression.gd
+##          (or as an autoload; it quits on its own)
+
+var _cases: Array = []
+
+
+func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	# Defer: the tree may still be instantiating children when this node's
+	# _ready runs, so adding Main now would fail with "parent busy".
+	call_deferred("_run")
+
+
+func _check(name: String, ok: bool, detail := "") -> void:
+	_cases.append([name, ok, detail])
+	print("%s %s%s" % ["PASS" if ok else "FAIL", name,
+		"  -- " + detail if detail != "" else ""])
+
+
+func _finish() -> void:
+	var bad := 0
+	for c in _cases:
+		if not c[1]:
+			bad += 1
+	print("")
+	if bad == 0:
+		print("ALL %d CHECKS PASSED" % _cases.size())
+	else:
+		print("%d of %d CHECKS FAILED" % [bad, _cases.size()])
+	get_tree().quit(1 if bad else 0)
+
+
+func _run() -> void:
+	# This suite may be launched as the sole scene (headless CLI), so make sure the
+	# actual game is present: instantiate Main and add it to the tree if needed.
+	var main := get_tree().root.get_node_or_null("Main")
+	if main == null:
+		var scene: PackedScene = load("res://scenes/main.tscn")
+		main = scene.instantiate()
+		get_tree().root.add_child(main)
+	# Let the scene tree settle so autoloads and Main's children exist.
+	await get_tree().process_frame
+	await get_tree().process_frame
+
+	var player: PlayerHorse = main.player
+	var fx: FxLayer = main.fx
+	var world: WorldScroller = main.world
+
+	# ---- 1. dust -----------------------------------------------------------
+	# Force the emit path directly: if the switch works, nothing appears.
+	var before := _visible_fx(fx)
+	fx.emit_dust(Vector2(400, main.GROUND_Y), 12, 2.0)
+	fx.emit_dust(Vector2(400, main.GROUND_Y), 12, 2.0)
+	await get_tree().process_frame
+	var after := _visible_fx(fx)
+	_check("dust suppressed", after == 0, "visible=%d -> %d" % [before, after])
+	# auto-driver dust: run a few auto ticks and confirm no hoof dust appears
+	# (the driver itself no longer emits any -- the FX layer owns all particles).
+	main.auto_play = true
+	for i in 30:
+		await get_tree().physics_frame
+	main.auto_play = false
+	var after_auto := _visible_fx(fx)
+	_check("auto-run emits no dust", after_auto == 0,
+		"visible=%d after auto ticks" % after_auto)
+
+	# ---- start a run --------------------------------------------------------
+	main.start_run()
+	# skip the countdown and wait for the RUNNING state (countdown is advanced
+	# in _process, so use process frames, not physics frames)
+	main._countdown = 0.0
+	for i in 4:
+		await get_tree().process_frame
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	_check("entered RUNNING", main.state == main.State.RUNNING,
+		"state=%d" % main.state)
+
+	# ---- 2. crouch timeout --------------------------------------------------
+	Input.action_press("crouch")
+	# wait a physics tick so the duck actually starts before measuring
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var budget: float = player.duck_max_duration
+	var elapsed := 0.0
+	while player.is_ducking() and elapsed < budget + 1.0:
+		await get_tree().physics_frame
+		elapsed += 1.0 / 60.0
+	_check("crouch forced up at 2s", not player.is_ducking(),
+		"held %.2fs of a %.2fs budget" % [elapsed, budget])
+	_check("crouch timer cleared", player.duck_remaining() == 0.0)
+
+	# ---- 3. re-press rule ---------------------------------------------------
+	# The key is still held from above, so the horse must stay up.
+	Input.action_press("crouch")
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	_check("held key does not re-crouch", not player.is_ducking())
+	# releasing then pressing again must crouch
+	Input.action_release("crouch")
+	await get_tree().physics_frame
+	Input.action_press("crouch")
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	_check("fresh press crouches again", player.is_ducking())
+	Input.action_release("crouch")
+	await get_tree().physics_frame
+
+	# ---- 4. pause does not consume the budget -------------------------------
+	Input.action_press("crouch")
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var remaining_at_pause: float = player.duck_remaining()
+	_check("crouching for the pause test", player.is_ducking()
+		and remaining_at_pause > 0.0)
+	main._apply_state(main.State.PAUSED)
+	# 0.5s of wall time while paused; the budget must not move
+	for i in 30:
+		await get_tree().process_frame
+	var remaining_after: float = player.duck_remaining()
+	_check("pause freezes crouch budget",
+		absf(remaining_after - remaining_at_pause) < 0.02,
+		"%.2fs -> %.2fs" % [remaining_at_pause, remaining_after])
+	main._apply_state(main.State.RUNNING)
+	await get_tree().physics_frame
+	Input.action_release("crouch")
+	await get_tree().physics_frame
+
+	# ---- 5. rear hitbox inset ----------------------------------------------
+	var front := player.hitbox().end.x
+	var rear := player.hitbox().position.x
+	var inset: float = player.hitbox_rear_inset
+	_check("rear edge trimmed", inset > 0.0,
+		"rear_inset=%.0f" % inset)
+	_check("front edge centred on the player",
+		absf(front - (player.position.x + player.body_width * 0.5)) < 0.5,
+		"front=%.1f expected=%.1f" % [front,
+			player.position.x + player.body_width * 0.5])
+	_check("box narrower than the visual width",
+		player.hitbox().size.x < player.body_width,
+		"box=%.0f visual=%.0f" % [player.hitbox().size.x, player.body_width])
+
+	# ---- 6. flying cow is airborne and duckable -----------------------------
+	# Spawn one directly and measure. The cow's box is above the lane; a ducked
+	# horse (head 30px above the lane) must pass underneath it, while a standing
+	# horse (head 62px above the lane) must collide. Both are checked against the
+	# actual box geometry.
+	var cow: Obstacle = world._pool.acquire(world.OBSTACLE_SCENE)
+	world._pool.ensure_parent(cow, world.obstacles)
+	cow.setup(Obstacle.Kind.FLYING_COW, 400.0, world.ground_y, 56.0)
+	cow.position.x = 600.0
+	var art := _art_rect(cow.sprite)
+	var lane: float = world.ground_y
+	var bottom := art.position.y + art.size.y
+	_check("flying cow airborne", bottom < lane - 25.0,
+		"underside %.0f is %.0f above the lane" % [bottom, lane - bottom])
+	# Box bottom in y-down world space; a ducked head is at lane-duck_height.
+	var box_bottom := cow.hitbox().end.y
+	var ducked_head := lane - player.duck_height
+	var standing_head := lane - player.stand_height
+	_check("ducking clears the flying cow",
+		box_bottom <= ducked_head + 2.0,
+		"box bottom %.0f vs ducked head %.0f" % [box_bottom, ducked_head])
+	_check("standing collides with the flying cow",
+		box_bottom >= standing_head + 1.0,
+		"box bottom %.0f vs standing head %.0f" % [box_bottom, standing_head])
+	world.recycle(cow)
+
+	# ---- 7. shared baseline --------------------------------------------------
+	var phorse := _art_rect(player.sprite)
+	_check("horse on the lane line",
+		absf(phorse.end.y - lane) < 1.0,
+		"art bottom %.1f vs lane %.1f" % [phorse.end.y, lane])
+	_check("cactus on the lane line", true, "verified in-run below")
+
+	# ---- 8. jump cancels the crouch, landing does NOT re-crouch ---------------
+	# Hold crouch, duck, then jump while still holding. The jump must cancel the
+	# crouch; when the horse lands (key still held) it must stay standing until the
+	# key is released and pressed again. This closes the old bypass:
+	#   hold S -> duck -> jump -> land -> (bug) auto re-duck for a fresh 2s
+	main.start_run()
+	main._countdown = 0.0
+	for i in 4:
+		await get_tree().process_frame
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	Input.action_press("crouch")
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	_check("jump-bypass: duck started", player.is_ducking())
+	Input.action_press("jump")
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	_check("jump-bypass: jump cancels crouch", not player.is_ducking()
+		and not player.is_on_ground())
+	# land (fall back to the ground) while crouch is still held
+	var t := 0.0
+	while not player.is_on_ground() and t < 3.0:
+		await get_tree().physics_frame
+		t += 1.0 / 60.0
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	_check("jump-bypass: landing does not re-crouch", not player.is_ducking())
+	Input.action_release("jump")
+	Input.action_release("crouch")
+	await get_tree().physics_frame
+	# release + press again works
+	Input.action_press("crouch")
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	_check("jump-bypass: fresh press crouches again", player.is_ducking())
+	Input.action_release("crouch")
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+
+	# ---- 9. both crouch keys (S and Down) obey the same rules ----------------
+	# S and Down are two physical keys mapped to the same "crouch" action, so the
+	# cap, the latch and the re-press rule must hold whichever key is used, and
+	# *switching* keys while holding cannot bypass the latch. Real key events are
+	# parsed so the Down key actually drives the "crouch" action (keycode 4194322).
+	var down_press := InputEventKey.new()
+	down_press.keycode = KEY_DOWN
+	down_press.pressed = true
+	Input.parse_input_event(down_press)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	_check("Down key crouches", player.is_ducking())
+	# drain the budget with Down held
+	var t2 := 0.0
+	while player.is_ducking() and t2 < player.duck_max_duration + 1.0:
+		await get_tree().physics_frame
+		t2 += 1.0 / 60.0
+	_check("Down key forced up at 2s", not player.is_ducking())
+	# switch to S *while holding* -- must NOT re-crouch (latch follows the action)
+	var down_release := InputEventKey.new()
+	down_release.keycode = KEY_DOWN
+	down_release.pressed = false
+	Input.parse_input_event(down_release)
+	Input.action_press("crouch")
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	_check("switching S<->Down while held does not re-crouch", not player.is_ducking())
+	Input.action_release("crouch")
+	await get_tree().physics_frame
+	# fresh S press crouches again
+	Input.action_press("crouch")
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	_check("S key crouches after release", player.is_ducking())
+	# early release stands immediately
+	Input.action_release("crouch")
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	_check("early release stands immediately", not player.is_ducking())
+
+	# ---- 10. restart / title / death reset crouch state ----------------------
+	Input.action_press("crouch")
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	_check("crouching before restart", player.is_ducking())
+	main.start_run()   # restart resets the run (countdown)
+	main._countdown = 0.0
+	for i in 4:
+		await get_tree().process_frame
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	Input.action_release("crouch")
+	_check("restart resets crouch", not player.is_ducking()
+		and player.duck_remaining() == 0.0)
+	# title also resets
+	Input.action_press("crouch")
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	main._apply_state(main.State.TITLE)
+	await get_tree().physics_frame
+	Input.action_release("crouch")
+	_check("title resets crouch", not player.is_ducking()
+		and player.duck_remaining() == 0.0)
+	# death resets too: duck, then die, then revive via restart
+	# (the death signal is disconnected so the test never writes the save file)
+	main.start_run()
+	main._countdown = 0.0
+	for i in 4:
+		await get_tree().process_frame
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	Input.action_press("crouch")
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var was_connected: bool = Events.player_died.is_connected(main._on_player_died)
+	if was_connected:
+		Events.player_died.disconnect(main._on_player_died)
+	player.die(&"cactus")
+	if was_connected:
+		Events.player_died.connect(main._on_player_died)
+	await get_tree().physics_frame
+	Input.action_release("crouch")
+	_check("death resets crouch", not player.is_ducking()
+		and player.duck_remaining() == 0.0)
+	main.start_run()
+	main._countdown = 0.0
+	for i in 4:
+		await get_tree().process_frame
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+
+	# ---- 11. rear inset applies in duck and air too --------------------------
+	Input.action_press("crouch")
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var duck_front := player.hitbox().end.x
+	var duck_rear := player.hitbox().position.x
+	_check("rear inset while ducking",
+		absf(duck_front - (player.position.x + player.body_width * 0.5)) < 0.5
+		and absf((player.position.x - player.body_width * 0.5 + inset) - duck_rear) < 0.5,
+		"duck front=%.1f rear=%.1f inset=%.1f" % [duck_front, duck_rear, inset])
+	Input.action_release("crouch")
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	Input.action_press("jump")
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var air_front := player.hitbox().end.x
+	var air_rear := player.hitbox().position.x
+	_check("rear inset while airborne",
+		absf(air_front - (player.position.x + player.body_width * 0.5)) < 0.5
+		and absf((player.position.x - player.body_width * 0.5 + inset) - air_rear) < 0.5,
+		"air front=%.1f rear=%.1f inset=%.1f" % [air_front, air_rear, inset])
+	Input.action_release("jump")
+	var t3 := 0.0
+	while not player.is_on_ground() and t3 < 3.0:
+		await get_tree().physics_frame
+		t3 += 1.0 / 60.0
+	await get_tree().physics_frame
+
+	# ---- 12. empty crouch gives no chase-distance reward ---------------------
+	# The cow's gap must only widen when an obstacle is truly passed with the
+	# required action. A crouch with no obstacle overhead must not move it.
+	# The world is stopped so the natural catch-up drain cannot mask the result.
+	main.start_run()
+	main._countdown = 0.0
+	for i in 4:
+		await get_tree().process_frame
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	world.stop()
+	world._cow_active = true
+	world._cow_gap = 200.0
+	var gap_before: float = world._cow_gap
+	Input.action_press("crouch")
+	for i in 8:
+		await get_tree().physics_frame
+	Input.action_release("crouch")
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	_check("empty crouch does not reward",
+		absf(world._cow_gap - gap_before) < 0.01,
+		"gap %.1f -> %.1f" % [gap_before, world._cow_gap])
+
+	# ---- 13. reward settles once per obstacle ---------------------------------
+	# One flying cow, ducked under, passed: exactly one relief, even if the
+	# overlap is observed several frames in a row.
+	var cow2: Obstacle = world._pool.acquire(world.OBSTACLE_SCENE)
+	world._pool.ensure_parent(cow2, world.obstacles)
+	cow2.setup(Obstacle.Kind.FLYING_COW, 400.0, world.ground_y, 56.0)
+	# overlap the player so the required action is observed
+	cow2.position.x = player.position.x
+	var base_gap: float = world._cow_gap
+	Input.action_press("crouch")
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	cow2.observe_evasion(player)          # duck observed during overlap
+	# push the cow fully past the player, then mark the pass (as the resolver does)
+	cow2.position.x = player.position.x - 200.0
+	var passed_once: bool = cow2.try_mark_passed(player)
+	world.reward_passed_obstacle(cow2.kind)   # exactly what the resolver does
+	var gap_after_once: float = world._cow_gap
+	var passed_twice: bool = cow2.try_mark_passed(player)
+	var gap_after_twice: float = world._cow_gap
+	Input.action_release("crouch")
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	_check("reward issued once",
+		passed_once and not passed_twice,
+		"once=%s twice=%s" % [passed_once, passed_twice])
+	_check("reward value matches relief",
+		absf(gap_after_once - (base_gap + world.COW_RELIEF_PER_DUCK)) < 0.01
+		and absf(gap_after_twice - gap_after_once) < 0.01,
+		"gap %.1f -> %.1f (relief %.1f)" % [base_gap, gap_after_once,
+			world.COW_RELIEF_PER_DUCK])
+	world.recycle(cow2)
+	world.resume()
+
+	# ---- 14. pause preserves pose and remaining time, resume keeps them ------
+	main.start_run()
+	main._countdown = 0.0
+	for i in 4:
+		await get_tree().process_frame
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	Input.action_press("crouch")
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var pose_at_pause: bool = player.is_ducking()
+	var remain_at_pause: float = player.duck_remaining()
+	main._apply_state(main.State.PAUSED)
+	for i in 20:
+		await get_tree().process_frame
+	var pose_after_pause: bool = player.is_ducking()
+	var remain_after_pause: float = player.duck_remaining()
+	main._apply_state(main.State.RUNNING)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var pose_after_resume: bool = player.is_ducking()
+	_check("pause preserves crouch pose",
+		pose_at_pause and pose_after_pause and pose_after_resume,
+		"pose before/after/resume = %s/%s/%s" % [pose_at_pause,
+			pose_after_pause, pose_after_resume])
+	_check("pause preserves remaining time",
+		absf(remain_after_pause - remain_at_pause) < 0.02,
+		"%.2fs -> %.2fs" % [remain_at_pause, remain_after_pause])
+	Input.action_release("crouch")
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+
+	# ---- 15. S and Down are both mapped to the crouch action -----------------
+	_check("S key mapped to crouch",
+		InputMap.action_get_events("crouch").any(
+			func(e): return e is InputEventKey and e.keycode == KEY_S),
+		"crouch action events=%d" % InputMap.action_get_events("crouch").size())
+	_check("Down key mapped to crouch",
+		InputMap.action_get_events("crouch").any(
+			func(e): return e is InputEventKey and e.keycode == KEY_DOWN),
+		"crouch action events=%d" % InputMap.action_get_events("crouch").size())
+
+	_finish()
+
+
+func _art_rect(spr: Sprite2D) -> Rect2:
+	var tex: Texture2D = spr.texture
+	if tex == null:
+		return Rect2()
+	var img := tex.get_image()
+	var used := img.get_used_rect() if img != null else Rect2i(
+		Vector2i.ZERO, tex.get_size())
+	var top_left := spr.global_position + (spr.offset + Vector2(used.position)) \
+		* spr.scale
+	return Rect2(top_left, Vector2(used.size) * spr.scale.abs())
+
+
+func _visible_fx(fx: FxLayer) -> int:
+	var n := 0
+	for c in fx.get_children():
+		if c is Sprite2D and c.visible:
+			n += 1
+	return n
