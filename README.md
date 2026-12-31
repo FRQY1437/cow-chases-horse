@@ -2,6 +2,10 @@
 
 Alpha v0.2.0。一款 Godot 横版跑酷游戏。操控马跳跃或下蹲，躲避仙人掌和飞牛，别被身后的奶牛追上。游戏支持键盘、手柄、六种界面语言，以及颜色预设和声音提示等无障碍选项。
 
+## 下载试玩
+
+在 [GitHub Releases](https://github.com/FRQY1437/cow-chases-horse/releases) 下载 Windows 64 位 ZIP，解压整个压缩包后运行 `cow-chases-horse.exe`。可执行文件和同目录的手柄扩展、语音脚本需要一起保留。
+
 ## 运行源码
 
 1. 准备 Godot 4.7，工程原用 4.7.2。
